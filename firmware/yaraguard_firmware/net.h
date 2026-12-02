@@ -26,9 +26,14 @@ static AppConfig cfg;
 static void config_load() {
   Preferences p;
   p.begin("yaraguard", true);
-  cfg.server_url = p.getString("url", DEFAULT_SERVER_URL);
-  cfg.token = p.getString("token", DEFAULT_DEVICE_TOKEN);
+  cfg.server_url = p.getString("url", "");
+  cfg.token = p.getString("token", "");
   p.end();
+  // config.h da to'ldirilgan qiymat bo'lsa, u ustun (NVS dagi eski qiymatdan)
+  String du = DEFAULT_SERVER_URL, dt = DEFAULT_DEVICE_TOKEN;
+  if (du.length() && du.indexOf("SIZNING-SERVER") < 0) cfg.server_url = du;
+  if (dt.length()) cfg.token = dt;
+  if (!cfg.server_url.length()) cfg.server_url = du;
   cfg.server_url.trim();
   cfg.token.trim();
   while (cfg.server_url.endsWith("/")) cfg.server_url.remove(cfg.server_url.length() - 1);
@@ -72,11 +77,10 @@ static bool run_config_portal() {
   bool ok = wm.startConfigPortal(device_name().c_str(), "yaraguard");
   String url = String(p_url.getValue()); url.trim();
   String tok = String(p_tok.getValue()); tok.trim();
-  if (url.length() || tok.length()) {
+  if (saved && (url.length() || tok.length())) {   // faqat Save bosilganda
     config_save(url.length() ? url : cfg.server_url, tok.length() ? tok : cfg.token);
     config_load();
   }
-  (void)saved;
   digitalWrite(PIN_LED, HIGH);
   pinMode(PIN_LED, INPUT);
   return ok;
@@ -93,15 +97,23 @@ static bool wifi_has_saved() {
 static bool wifi_connect() {
   WiFi.persistent(true);
   WiFi.mode(WIFI_STA);
-  WiFi.setTxPower(WIFI_POWER_15dBm);              // kamroq tok, yaqin router uchun yetarli
-  if (!wifi_has_saved() && strlen(DEFAULT_WIFI_SSID) > 0) {
+  if (strlen(DEFAULT_WIFI_SSID) > 0) {             // config.h dagi tarmoq ustun
+    Serial.printf("[wifi] config.h: \"%s\" ga ulanish...\n", DEFAULT_WIFI_SSID);
     WiFi.begin(DEFAULT_WIFI_SSID, DEFAULT_WIFI_PASS);
   } else {
-    WiFi.begin();                                  // portalda saqlangan tarmoq
+    Serial.println("[wifi] portalda saqlangan tarmoqqa ulanish...");
+    WiFi.begin();
   }
+  // SuperMini C3: yuqori quvvatda antenna muammosi bor, begin() dan keyin pasaytiriladi
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);
   uint32_t t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < WIFI_TIMEOUT_MS) delay(50);
-  return WiFi.status() == WL_CONNECTED;
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < WIFI_TIMEOUT_MS) delay(100);
+  wl_status_t st = WiFi.status();
+  if (st == WL_CONNECTED)
+    Serial.printf("[wifi] ulandi: IP %s, RSSI %d dBm\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
+  else
+    Serial.printf("[wifi] ulanmadi, status=%d (1=tarmoq topilmadi, 4=parol/ulanish xato, 6=uzildi)\n", (int)st);
+  return st == WL_CONNECTED;
 }
 
 static void wifi_off() {

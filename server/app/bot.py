@@ -1,14 +1,25 @@
-"""Telegram bot (aiogram 3): bemor/shifokor uchun interfeys va ogohlantirishlar."""
+"""Telegram bot (aiogram 3) — to'liq TUGMALAR bilan ishlaydi.
+
+Foydalanuvchi buyruq yozishi shart emas:
+- pastki menyu (reply keyboard): Holat, Grafik, AI maslahat, Ogohlantirishlar, Eksport, Qurilma ulash, Sozlamalar, Yordam
+- tanlovlar (davr, izoh, tasdiq) — inline tugmalar
+- qurilma ulash: tugma -> kodni yuborish, yoki QR/havola: t.me/<bot>?start=KOD (bosishning o'zi yetadi)
+Eski buyruqlar (/holat va h.k.) ham ishlayveradi.
+"""
 from __future__ import annotations
 
 import asyncio
 import csv
 import io
 import logging
+import re
 from datetime import timedelta, timezone
+from typing import Awaitable, Callable
 
 from aiogram import Bot, Dispatcher, F, Router
-from aiogram.filters import Command, CommandObject, CommandStart
+from aiogram.filters import Command, CommandObject, CommandStart, StateFilter
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (BotCommand, BufferedInputFile, CallbackQuery, InlineKeyboardButton,
                            InlineKeyboardMarkup, KeyboardButton, Message, ReplyKeyboardMarkup)
 from sqlalchemy import and_, delete, select
@@ -17,17 +28,69 @@ from .advisor import RateLimiter, ask_openai, build_summary
 from .analysis import skin_baseline, status_text
 from .charts import render_chart
 from .config import get_settings
-from .db import Alert, Device, Measurement, Subscriber, create_device, get_sessionmaker, utcnow
+from .db import PAIR_ALPHABET, Alert, Device, Measurement, Subscriber, create_device, get_sessionmaker, utcnow
 from .service import devices_of_chat, last_point, load_points, recent_alerts, subscribers_of
 
 log = logging.getLogger("yaraguard.bot")
 router = Router()
 
+Answer = Callable[..., Awaitable]
+
 LEVEL_ICON = {1: "ℹ️", 2: "⚠️", 3: "🚨"}
-BTN_STATUS, BTN_CHART, BTN_AI = "📊 Holat", "📈 Grafik", "🤖 AI maslahat"
-MAIN_KB = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=BTN_STATUS), KeyboardButton(text=BTN_CHART)],
-                                        [KeyboardButton(text=BTN_AI)]], resize_keyboard=True)
-AI_INLINE = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=BTN_AI, callback_data="ai")]])
+DISCLAIMER = "YaraGuard — monitoring vositasi, tashxis qo'ymaydi. Shikoyat bo'lsa shifokorga murojaat qiling."
+
+# ------------------------------ Tugmalar ------------------------------
+B_STATUS, B_CHART, B_AI = "📊 Holat", "📈 Grafik", "🤖 AI maslahat"
+B_ALERTS, B_EXPORT = "🔔 Ogohlantirishlar", "📥 Eksport"
+B_LINK, B_SETTINGS, B_HELP = "🔗 Qurilma ulash", "⚙️ Sozlamalar", "❓ Yordam"
+B_ADD, B_DEVICES = "➕ Qurilma qo'shish", "📋 Qurilmalar"
+B_CANCEL = "✖️ Bekor qilish"
+
+
+def main_kb(is_admin: bool = False) -> ReplyKeyboardMarkup:
+    rows = [[KeyboardButton(text=B_STATUS), KeyboardButton(text=B_CHART)],
+            [KeyboardButton(text=B_AI), KeyboardButton(text=B_ALERTS)],
+            [KeyboardButton(text=B_EXPORT), KeyboardButton(text=B_LINK)],
+            [KeyboardButton(text=B_SETTINGS), KeyboardButton(text=B_HELP)]]
+    if is_admin:
+        rows.append([KeyboardButton(text=B_ADD), KeyboardButton(text=B_DEVICES)])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True)
+
+
+CANCEL_KB = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=B_CANCEL)]], resize_keyboard=True)
+
+
+def ikb(*rows: list[tuple[str, str]]) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t, callback_data=d) for t, d in r] for r in rows])
+
+
+CHART_IKB = ikb([("6 soat", "g:6"), ("24 soat", "g:24")], [("3 kun", "g:72"), ("7 kun", "g:168")])
+EXPORT_IKB = ikb([("1 kun", "e:1"), ("7 kun", "e:7"), ("30 kun", "e:30")])
+AI_IKB = ikb([("🤖 Maslahat olish", "ai:go")], [("✍️ Holatimni yozib maslahat olish", "ai:note")])
+STATUS_IKB = ikb([("🤖 AI maslahat", "ai:go"), ("📈 Grafik", "g:24")])
+SETTINGS_IKB = ikb([("🔗 Yana qurilma ulash", "link")], [("❌ Qurilmani uzish", "unlink:ask")])
+UNLINK_CONFIRM = ikb([("Ha, uzilsin", "unlink:yes"), ("Yo'q", "unlink:no")])
+
+
+class Flow(StatesGroup):
+    link_code = State()
+    ai_note = State()
+    add_name = State()
+
+
+HELP = (
+    "<b>YaraGuard AI</b> — yara bog'lami ostini kuzatish.\n\n"
+    f"{B_STATUS} — oxirgi o'lchov\n"
+    f"{B_CHART} — harorat, namlik, bog'lam grafigi\n"
+    f"{B_AI} — ma'lumotlar bo'yicha tushunarli maslahat\n"
+    f"{B_ALERTS} — tizim ogohlantirishlari\n"
+    f"{B_EXPORT} — o'lchovlar Excel (CSV) faylda\n"
+    f"{B_LINK} — qurilmadagi 6 belgili kodni kiritish\n"
+    f"{B_SETTINGS} — qurilmani uzish\n\n"
+    "Muhim o'zgarish bo'lsa, bot o'zi xabar yuboradi.\n\n"
+    f"<i>{DISCLAIMER}</i>"
+)
+
 _limiter: RateLimiter | None = None
 
 
@@ -37,72 +100,59 @@ def _ai_limiter() -> RateLimiter:
         st = get_settings()
         _limiter = RateLimiter(st.ai_min_gap_s, st.ai_daily_limit)
     return _limiter
-DISCLAIMER = "YaraGuard — monitoring vositasi, tashxis qo'ymaydi. Shikoyat bo'lsa shifokorga murojaat qiling."
-
-HELP = (
-    "<b>YaraGuard AI</b> — yara bog'lami ostini kuzatish.\n\n"
-    "/ulash KOD — qurilmani ulash (kod qurilma qutisida / admin beradi)\n"
-    "/holat — oxirgi o'lchov\n"
-    "/grafik [soat] — grafik (standart 24 soat)\n"
-    "/ogohlantirishlar — oxirgi ogohlantirishlar\n"
-    "/eksport [kun] — o'lchovlar CSV faylda (standart 7 kun)\n"
-    "/maslahat [izoh] — 🤖 AI maslahat (masalan: <code>/maslahat og'riq kuchaydi</code>)\n"
-    "/uzish — qurilmani bu chatdan uzish\n\n"
-    f"<i>{DISCLAIMER}</i>"
-)
 
 
-def _is_admin(m: Message) -> bool:
-    return m.from_user is not None and m.from_user.id in get_settings().admins
+def _is_admin_id(uid: int | None) -> bool:
+    return uid is not None and uid in get_settings().admins
+
+
+def _kb_for(m: Message) -> ReplyKeyboardMarkup:
+    return main_kb(_is_admin_id(m.from_user.id if m.from_user else None))
 
 
 def _loc(t, tz):
     return t.replace(tzinfo=timezone.utc).astimezone(tz)
 
 
-@router.message(CommandStart())
-@router.message(Command("yordam", "help"))
-async def cmd_start(m: Message) -> None:
-    await m.answer(HELP, reply_markup=MAIN_KB)
+CODE_RE = re.compile(rf"^[{PAIR_ALPHABET}]{{6}}$")
 
 
-@router.message(Command("ulash"))
-async def cmd_link(m: Message, command: CommandObject) -> None:
-    code = (command.args or "").strip().upper().replace(" ", "")
-    if not code:
-        await m.answer("Kodni yozing: <code>/ulash ABC123</code>")
-        return
+def _norm_code(text: str | None) -> str:
+    return re.sub(r"[\s\-]", "", (text or "")).upper()
+
+
+# =============================== Asosiy amallar ===============================
+async def do_link(chat_id: int, code: str, answer: Answer, kb) -> bool:
     async with get_sessionmaker()() as s:
         dev = await s.scalar(select(Device).where(Device.pair_code == code))
         if dev is None:
-            await m.answer("Bunday kod topilmadi. Kodni tekshirib qayta yuboring.")
-            return
+            await answer("Bunday kod topilmadi. Qurilmadagi 6 belgili kodni tekshirib, qayta yuboring.")
+            return False
         exists = await s.scalar(select(Subscriber.id).where(
-            and_(Subscriber.device_id == dev.id, Subscriber.chat_id == m.chat.id)))
+            and_(Subscriber.device_id == dev.id, Subscriber.chat_id == chat_id)))
         if not exists:
-            s.add(Subscriber(device_id=dev.id, chat_id=m.chat.id))
+            s.add(Subscriber(device_id=dev.id, chat_id=chat_id))
             await s.commit()
-    await m.answer(f"✅ <b>{dev.name}</b> ulandi. Ogohlantirishlar shu chatga keladi.\n/holat — oxirgi o'lchov",
-                   reply_markup=MAIN_KB)
+    await answer(f"✅ <b>{dev.name}</b> ulandi. Muhim o'zgarishlar shu chatga keladi.\n"
+                 f"Pastdagi tugmalardan foydalaning.", reply_markup=kb)
+    return True
 
 
-@router.message(Command("uzish"))
-async def cmd_unlink(m: Message) -> None:
+async def _need_device(chat_id: int, answer: Answer) -> list[Device] | None:
     async with get_sessionmaker()() as s:
-        res = await s.execute(delete(Subscriber).where(Subscriber.chat_id == m.chat.id))
-        await s.commit()
-    await m.answer("Qurilma uzildi." if res.rowcount else "Bu chatga ulangan qurilma yo'q.")
+        devs = await devices_of_chat(s, chat_id)
+    if not devs:
+        await answer(f"Hali qurilma ulanmagan. <b>{B_LINK}</b> tugmasini bosib, qurilmadagi kodni yuboring.")
+        return None
+    return devs
 
 
-@router.message(Command("holat"))
-@router.message(F.text == BTN_STATUS)
-async def cmd_status(m: Message) -> None:
+async def do_status(chat_id: int, answer: Answer) -> None:
     st = get_settings()
+    devs = await _need_device(chat_id, answer)
+    if not devs:
+        return
     async with get_sessionmaker()() as s:
-        devs = await devices_of_chat(s, m.chat.id)
-        if not devs:
-            await m.answer("Avval qurilmani ulang: <code>/ulash KOD</code>")
-            return
         for d in devs:
             pts = await load_points(s, d.id)
             last = pts[-1] if pts else await last_point(s, d.id)
@@ -111,65 +161,48 @@ async def cmd_status(m: Message) -> None:
             seen = ""
             if d.last_seen and (utcnow() - d.last_seen) > timedelta(minutes=st.offline_after_min):
                 seen = f"\n📡 Aloqa yo'q: oxirgi marta {_loc(d.last_seen, st.tz):%d.%m %H:%M}"
-            await m.answer(f"<b>{d.name}</b>\n{txt}{seen}", reply_markup=AI_INLINE if last else None)
+            await answer(f"<b>{d.name}</b>\n{txt}{seen}", reply_markup=STATUS_IKB if last else None)
 
 
-@router.message(F.text == BTN_CHART)
-async def btn_chart(m: Message) -> None:
-    await cmd_chart(m, CommandObject(prefix="/", command="grafik", args=None))
-
-
-@router.message(Command("grafik"))
-async def cmd_chart(m: Message, command: CommandObject) -> None:
+async def do_chart(chat_id: int, hours: int, answer: Answer, answer_photo: Answer) -> None:
     st = get_settings()
-    try:
-        hours = max(1, min(168, int((command.args or "24").strip())))
-    except ValueError:
-        hours = 24
+    hours = max(1, min(168, hours))
+    devs = await _need_device(chat_id, answer)
+    if not devs:
+        return
     async with get_sessionmaker()() as s:
-        devs = await devices_of_chat(s, m.chat.id)
-        if not devs:
-            await m.answer("Avval qurilmani ulang: <code>/ulash KOD</code>")
-            return
         for d in devs:
             pts = await load_points(s, d.id, hours=max(hours, 26))
             base = skin_baseline(pts, st)
-            if hours < 26 and pts:
+            if pts:
                 pts = [p for p in pts if p.t >= pts[-1].t - timedelta(hours=hours)]
-            png = await asyncio.to_thread(render_chart, pts, st.tz, f"{d.name} — oxirgi {hours} soat", base)
-            await m.answer_photo(BufferedInputFile(png, filename="grafik.png"),
-                                 caption=f"{d.name}: {len(pts)} ta o'lchov")
+            label = f"{hours} soat" if hours < 48 else f"{hours // 24} kun"
+            png = await asyncio.to_thread(render_chart, pts, st.tz, f"{d.name} — oxirgi {label}", base)
+            await answer_photo(BufferedInputFile(png, filename="grafik.png"), caption=f"{d.name}: {len(pts)} ta o'lchov")
 
 
-@router.message(Command("ogohlantirishlar"))
-async def cmd_alerts(m: Message) -> None:
+async def do_alerts(chat_id: int, answer: Answer) -> None:
     st = get_settings()
+    devs = await _need_device(chat_id, answer)
+    if not devs:
+        return
     async with get_sessionmaker()() as s:
-        devs = await devices_of_chat(s, m.chat.id)
-        if not devs:
-            await m.answer("Avval qurilmani ulang: <code>/ulash KOD</code>")
-            return
         for d in devs:
             al = await recent_alerts(s, d.id, 10)
             if not al:
-                await m.answer(f"<b>{d.name}</b>: ogohlantirishlar yo'q.")
+                await answer(f"<b>{d.name}</b>: ogohlantirishlar yo'q ✅")
                 continue
             lines = [f"{LEVEL_ICON.get(a.level, '')} {_loc(a.created_at, st.tz):%d.%m %H:%M} — {a.message}" for a in al]
-            await m.answer(f"<b>{d.name}</b>\n" + "\n".join(lines))
+            await answer(f"<b>{d.name}</b>\n" + "\n".join(lines))
 
 
-@router.message(Command("eksport"))
-async def cmd_export(m: Message, command: CommandObject) -> None:
+async def do_export(chat_id: int, days: int, answer: Answer, answer_document: Answer) -> None:
     st = get_settings()
-    try:
-        days = max(1, min(90, int((command.args or "7").strip())))
-    except ValueError:
-        days = 7
+    days = max(1, min(90, days))
+    devs = await _need_device(chat_id, answer)
+    if not devs:
+        return
     async with get_sessionmaker()() as s:
-        devs = await devices_of_chat(s, m.chat.id)
-        if not devs:
-            await m.answer("Avval qurilmani ulang: <code>/ulash KOD</code>")
-            return
         for d in devs:
             rows = await s.scalars(select(Measurement).where(and_(
                 Measurement.device_id == d.id, Measurement.measured_at >= utcnow() - timedelta(days=days)))
@@ -184,47 +217,17 @@ async def cmd_export(m: Message, command: CommandObject) -> None:
                             r.electrode_ohm, r.electrode_state])
                 n += 1
             data = buf.getvalue().encode("utf-8-sig")            # Excel uchun BOM
-            await m.answer_document(BufferedInputFile(data, filename=f"yaraguard_{d.id}_{days}kun.csv"),
-                                    caption=f"{d.name}: {n} ta o'lchov, {days} kun")
+            await answer_document(BufferedInputFile(data, filename=f"yaraguard_{d.id}_{days}kun.csv"),
+                                  caption=f"{d.name}: {n} ta o'lchov, {days} kun")
 
 
-# ------------------------------ Admin ------------------------------
-@router.message(Command("qurilma_qosh"))
-async def cmd_add_device(m: Message, command: CommandObject) -> None:
-    if not _is_admin(m):
-        await m.answer("Bu buyruq faqat admin uchun.")
-        return
-    name = (command.args or "").strip() or "YaraGuard"
-    async with get_sessionmaker()() as s:
-        dev, token = await create_device(s, name)
-    await m.answer(
-        f"✅ Qurilma yaratildi: <b>{dev.name}</b> (id {dev.id})\n\n"
-        f"Qurilma tokeni (sozlash portaliga kiriting, faqat bir marta ko'rsatiladi):\n<code>{token}</code>\n\n"
-        f"Ulash kodi (bemor/shifokor botda yozadi):\n<code>/ulash {dev.pair_code}</code>")
-
-
-@router.message(Command("qurilmalar"))
-async def cmd_devices(m: Message) -> None:
-    if not _is_admin(m):
-        await m.answer("Bu buyruq faqat admin uchun.")
-        return
-    st = get_settings()
-    async with get_sessionmaker()() as s:
-        devs = list(await s.scalars(select(Device).order_by(Device.id)))
-        lines = []
-        for d in devs:
-            subs = len(await subscribers_of(s, d.id))
-            seen = _loc(d.last_seen, st.tz).strftime("%d.%m %H:%M") if d.last_seen else "—"
-            lines.append(f"{d.id}. <b>{d.name}</b> kod <code>{d.pair_code}</code> | oxirgi: {seen} | "
-                         f"FW {d.fw or '—'} | RSSI {d.rssi if d.rssi is not None else '—'} | obunachi {subs}")
-    await m.answer("\n".join(lines) if lines else "Qurilmalar yo'q. /qurilma_qosh NOM")
-
-
-# ------------------------------ AI maslahat ------------------------------
-async def _ai_advice(chat_id: int, answer, note: str | None) -> None:
+async def do_ai(chat_id: int, answer: Answer, note: str | None) -> None:
     st = get_settings()
     if not st.openai_api_key:
         await answer("🤖 AI maslahat hali sozlanmagan (serverda OPENAI_API_KEY yo'q).")
+        return
+    devs = await _need_device(chat_id, answer)
+    if not devs:
         return
     wait = _ai_limiter().check(chat_id)
     if wait == -1:
@@ -233,12 +236,8 @@ async def _ai_advice(chat_id: int, answer, note: str | None) -> None:
     if wait > 0:
         await answer(f"Iltimos, {wait} soniyadan keyin qayta so'rang.")
         return
+    jobs = []
     async with get_sessionmaker()() as s:
-        devs = await devices_of_chat(s, chat_id)
-        if not devs:
-            await answer("Avval qurilmani ulang: <code>/ulash KOD</code>")
-            return
-        jobs = []
         for d in devs:
             pts = await load_points(s, d.id)
             al = [a.message for a in await recent_alerts(s, d.id, 5)
@@ -249,40 +248,308 @@ async def _ai_advice(chat_id: int, answer, note: str | None) -> None:
         if not pts:
             await answer(f"<b>{name}</b>: oxirgi 26 soatda ma'lumot yo'q, maslahat berib bo'lmaydi.")
             continue
-        summary = build_summary(pts, st, bat, al, note)
         try:
-            text = await ask_openai(summary, st)
+            text = await ask_openai(build_summary(pts, st, bat, al, note), st)
         except Exception as e:
             log.warning("AI maslahat xatosi: %s", e)
             await answer("AI xizmatiga ulanib bo'lmadi. Birozdan keyin qayta urinib ko'ring.")
             continue
-        text = text.replace("<", "&lt;").replace(">", "&gt;")
+        text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         await answer(f"🤖 <b>AI maslahat — {name}</b>\n\n{text}\n\n<i>{DISCLAIMER}</i>")
 
 
-@router.message(Command("maslahat"))
-async def cmd_advice(m: Message, command: CommandObject) -> None:
-    await _ai_advice(m.chat.id, m.answer, (command.args or "").strip() or None)
+async def do_unlink(chat_id: int, answer: Answer) -> None:
+    async with get_sessionmaker()() as s:
+        res = await s.execute(delete(Subscriber).where(Subscriber.chat_id == chat_id))
+        await s.commit()
+    await answer("Qurilma uzildi. Qayta ulash uchun: " + B_LINK if res.rowcount else "Bu chatga ulangan qurilma yo'q.")
 
 
-@router.message(F.text == BTN_AI)
-async def btn_advice(m: Message) -> None:
-    await _ai_advice(m.chat.id, m.answer, None)
+def make_qr_png(url: str, label: str) -> bytes:
+    """Qurilmaga yopishtiriladigan QR yorliq (skanerlansa bot ochilib, qurilma avtomatik ulanadi)."""
+    import qrcode
+    from PIL import Image, ImageDraw
+
+    qr = qrcode.QRCode(border=2, box_size=10, error_correction=qrcode.constants.ERROR_CORRECT_M)
+    qr.add_data(url)
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
+    w, h = img.size
+    canvas = Image.new("RGB", (w, h + 60), "white")
+    canvas.paste(img, (0, 0))
+    d = ImageDraw.Draw(canvas)
+    d.text((w // 2, h + 20), f"YaraGuard  |  kod: {label}", fill="black", anchor="mm")
+    buf = io.BytesIO()
+    canvas.save(buf, format="PNG")
+    return buf.getvalue()
 
 
-@router.callback_query(F.data == "ai")
-async def cb_advice(c: CallbackQuery) -> None:
+async def do_add_device(name: str, answer: Answer, bot_username: str | None,
+                        answer_photo: Answer | None = None) -> None:
+    async with get_sessionmaker()() as s:
+        dev, token = await create_device(s, name)
+    url = f"https://t.me/{bot_username}?start={dev.pair_code}" if bot_username else ""
+    link = f"\nUlash havolasi: {url}" if url else ""
+    await answer(
+        f"✅ Qurilma yaratildi: <b>{dev.name}</b> (id {dev.id})\n\n"
+        f"🔑 Qurilma tokeni — sozlash portaliga kiriting (faqat bir marta ko'rsatiladi):\n<code>{token}</code>\n\n"
+        f"🔗 Ulash kodi (bemor/shifokor botda kiritadi): <code>{dev.pair_code}</code>{link}")
+    if url and answer_photo is not None:
+        try:
+            png = make_qr_png(url, dev.pair_code)
+            await answer_photo(BufferedInputFile(png, filename=f"yaraguard_qr_{dev.pair_code}.png"),
+                               caption="QR yorliq: qurilmaga yopishtiring. Skanerlansa qurilma o'zi ulanadi.")
+        except Exception as e:
+            log.warning("QR: %s", e)
+
+
+async def do_devices(answer: Answer) -> None:
+    st = get_settings()
+    async with get_sessionmaker()() as s:
+        devs = list(await s.scalars(select(Device).order_by(Device.id)))
+        lines = []
+        for d in devs:
+            subs = len(await subscribers_of(s, d.id))
+            seen = _loc(d.last_seen, st.tz).strftime("%d.%m %H:%M") if d.last_seen else "—"
+            lines.append(f"{d.id}. <b>{d.name}</b> kod <code>{d.pair_code}</code> | oxirgi: {seen} | "
+                         f"FW {d.fw or '—'} | RSSI {d.rssi if d.rssi is not None else '—'} | obunachi {subs}")
+    await answer("\n".join(lines) if lines else f"Qurilmalar yo'q. {B_ADD} tugmasini bosing.")
+
+
+# =============================== /start va bekor qilish ===============================
+@router.message(CommandStart())
+async def on_start(m: Message, command: CommandObject, state: FSMContext) -> None:
+    await state.clear()
+    code = _norm_code(command.args)
+    if code and CODE_RE.match(code):                       # t.me/bot?start=KOD havolasi
+        await do_link(m.chat.id, code, m.answer, _kb_for(m))
+        return
+    await m.answer(HELP, reply_markup=_kb_for(m))
+
+
+@router.message(Command("yordam", "help"))
+@router.message(F.text == B_HELP)
+async def on_help(m: Message, state: FSMContext) -> None:
+    await state.clear()
+    await m.answer(HELP, reply_markup=_kb_for(m))
+
+
+@router.message(F.text == B_CANCEL)
+@router.message(Command("bekor"))
+async def on_cancel(m: Message, state: FSMContext) -> None:
+    await state.clear()
+    await m.answer("Bekor qilindi.", reply_markup=_kb_for(m))
+
+
+# =============================== Qurilma ulash ===============================
+@router.message(F.text == B_LINK)
+async def on_link_btn(m: Message, state: FSMContext) -> None:
+    await state.set_state(Flow.link_code)
+    await m.answer("Qurilma qutisidagi yoki shifokor bergan <b>6 belgili kodni</b> yuboring (masalan: <code>AB3K7Q</code>).",
+                   reply_markup=CANCEL_KB)
+
+
+@router.callback_query(F.data == "link")
+async def on_link_cb(c: CallbackQuery, state: FSMContext) -> None:
     await c.answer()
-    if c.message is not None:
-        await _ai_advice(c.message.chat.id, c.message.answer, None)
+    await state.set_state(Flow.link_code)
+    await c.message.answer("6 belgili kodni yuboring:", reply_markup=CANCEL_KB)
 
 
+@router.message(StateFilter(Flow.link_code), F.text)
+async def on_link_code(m: Message, state: FSMContext) -> None:
+    code = _norm_code(m.text)
+    if not CODE_RE.match(code):
+        await m.answer("Kod 6 belgidan iborat bo'lishi kerak (harf va raqam). Qayta yuboring yoki bekor qiling.")
+        return
+    if await do_link(m.chat.id, code, m.answer, _kb_for(m)):
+        await state.clear()
+
+
+@router.message(Command("ulash"))
+async def cmd_link(m: Message, command: CommandObject, state: FSMContext) -> None:
+    code = _norm_code(command.args)
+    if not code:
+        await on_link_btn(m, state)
+        return
+    await do_link(m.chat.id, code, m.answer, _kb_for(m))
+
+
+# =============================== Holat / grafik / ogohlantirish / eksport ===============================
+@router.message(F.text == B_STATUS)
+@router.message(Command("holat"))
+async def on_status(m: Message) -> None:
+    await do_status(m.chat.id, m.answer)
+
+
+@router.message(F.text == B_CHART)
+async def on_chart_btn(m: Message) -> None:
+    await m.answer("Qaysi davr uchun grafik?", reply_markup=CHART_IKB)
+
+
+@router.message(Command("grafik"))
+async def cmd_chart(m: Message, command: CommandObject) -> None:
+    try:
+        h = int((command.args or "24").strip())
+    except ValueError:
+        h = 24
+    await do_chart(m.chat.id, h, m.answer, m.answer_photo)
+
+
+@router.callback_query(F.data.startswith("g:"))
+async def on_chart_cb(c: CallbackQuery) -> None:
+    await c.answer("Grafik tayyorlanmoqda...")
+    await do_chart(c.message.chat.id, int(c.data[2:]), c.message.answer, c.message.answer_photo)
+
+
+@router.message(F.text == B_ALERTS)
+@router.message(Command("ogohlantirishlar"))
+async def on_alerts(m: Message) -> None:
+    await do_alerts(m.chat.id, m.answer)
+
+
+@router.message(F.text == B_EXPORT)
+async def on_export_btn(m: Message) -> None:
+    await m.answer("Qancha davr ma'lumotini yuklab olasiz? (Excel bilan ochiladi)", reply_markup=EXPORT_IKB)
+
+
+@router.message(Command("eksport"))
+async def cmd_export(m: Message, command: CommandObject) -> None:
+    try:
+        d = int((command.args or "7").strip())
+    except ValueError:
+        d = 7
+    await do_export(m.chat.id, d, m.answer, m.answer_document)
+
+
+@router.callback_query(F.data.startswith("e:"))
+async def on_export_cb(c: CallbackQuery) -> None:
+    await c.answer("Fayl tayyorlanmoqda...")
+    await do_export(c.message.chat.id, int(c.data[2:]), c.message.answer, c.message.answer_document)
+
+
+# =============================== AI maslahat ===============================
+@router.message(F.text == B_AI)
+async def on_ai_btn(m: Message) -> None:
+    await m.answer("🤖 AI oxirgi o'lchovlaringizni tahlil qilib, tushunarli maslahat beradi.\n"
+                   "Xohlasangiz, o'zingizni qanday his qilayotganingizni ham yozing (og'riq, qizarish, isitma...).",
+                   reply_markup=AI_IKB)
+
+
+@router.callback_query(F.data == "ai:go")
+async def on_ai_go(c: CallbackQuery) -> None:
+    await c.answer()
+    await do_ai(c.message.chat.id, c.message.answer, None)
+
+
+@router.callback_query(F.data == "ai:note")
+async def on_ai_note_cb(c: CallbackQuery, state: FSMContext) -> None:
+    await c.answer()
+    await state.set_state(Flow.ai_note)
+    await c.message.answer("Holatingizni bir-ikki gap bilan yozing (ism va shaxsiy ma'lumot yozmang):",
+                           reply_markup=CANCEL_KB)
+
+
+@router.message(StateFilter(Flow.ai_note), F.text)
+async def on_ai_note(m: Message, state: FSMContext) -> None:
+    await state.clear()
+    await m.answer("Qabul qilindi.", reply_markup=_kb_for(m))
+    await do_ai(m.chat.id, m.answer, m.text.strip()[:300])
+
+
+@router.message(Command("maslahat"))
+async def cmd_ai(m: Message, command: CommandObject) -> None:
+    await do_ai(m.chat.id, m.answer, (command.args or "").strip() or None)
+
+
+# =============================== Sozlamalar ===============================
+@router.message(F.text == B_SETTINGS)
+async def on_settings(m: Message) -> None:
+    async with get_sessionmaker()() as s:
+        devs = await devices_of_chat(s, m.chat.id)
+    names = ", ".join(d.name for d in devs) if devs else "yo'q"
+    await m.answer(f"⚙️ Ulangan qurilma: <b>{names}</b>", reply_markup=SETTINGS_IKB)
+
+
+@router.callback_query(F.data == "unlink:ask")
+async def on_unlink_ask(c: CallbackQuery) -> None:
+    await c.answer()
+    await c.message.answer("Qurilmani bu chatdan uzasizmi? Ogohlantirishlar kelmay qoladi.", reply_markup=UNLINK_CONFIRM)
+
+
+@router.callback_query(F.data == "unlink:yes")
+async def on_unlink_yes(c: CallbackQuery) -> None:
+    await c.answer()
+    await do_unlink(c.message.chat.id, c.message.answer)
+
+
+@router.callback_query(F.data == "unlink:no")
+async def on_unlink_no(c: CallbackQuery) -> None:
+    await c.answer("Bekor qilindi")
+
+
+@router.message(Command("uzish"))
+async def cmd_unlink(m: Message) -> None:
+    await do_unlink(m.chat.id, m.answer)
+
+
+# =============================== Admin ===============================
+@router.message(F.text == B_ADD)
+@router.message(Command("qurilma_qosh"))
+async def on_add_btn(m: Message, state: FSMContext, command: CommandObject | None = None) -> None:
+    if not _is_admin_id(m.from_user.id if m.from_user else None):
+        await m.answer("Bu amal faqat admin uchun.")
+        return
+    name = (command.args or "").strip() if command else ""
+    if name:
+        await do_add_device(name, m.answer, await _bot_username(m), m.answer_photo)
+        return
+    await state.set_state(Flow.add_name)
+    await m.answer("Yangi qurilma nomini yozing (masalan: <i>Palata 3 — 1</i>). Bemorning to'liq ismini yozmaslik tavsiya etiladi.",
+                   reply_markup=CANCEL_KB)
+
+
+@router.message(StateFilter(Flow.add_name), F.text)
+async def on_add_name(m: Message, state: FSMContext) -> None:
+    await state.clear()
+    if not _is_admin_id(m.from_user.id if m.from_user else None):
+        return
+    await do_add_device(m.text.strip()[:64], lambda *a, **k: m.answer(*a, **{"reply_markup": _kb_for(m), **k}),
+                        await _bot_username(m), m.answer_photo)
+
+
+@router.message(F.text == B_DEVICES)
+@router.message(Command("qurilmalar"))
+async def on_devices(m: Message) -> None:
+    if not _is_admin_id(m.from_user.id if m.from_user else None):
+        await m.answer("Bu amal faqat admin uchun.")
+        return
+    await do_devices(m.answer)
+
+
+_bot_name_cache: dict[str, str] = {}
+
+
+async def _bot_username(m: Message) -> str | None:
+    try:
+        if "u" not in _bot_name_cache:
+            _bot_name_cache["u"] = (await m.bot.get_me()).username
+        return _bot_name_cache["u"]
+    except Exception:
+        return None
+
+
+# =============================== Boshqa matn ===============================
 @router.message(F.text)
 async def fallback(m: Message) -> None:
-    await m.answer("Tugmalardan birini tanlang yoki /yordam", reply_markup=MAIN_KB)
+    code = _norm_code(m.text)
+    if CODE_RE.match(code):                                # kodni tugmasiz yuborgan bo'lsa ham ulanadi
+        await do_link(m.chat.id, code, m.answer, _kb_for(m))
+        return
+    await m.answer("Pastdagi tugmalardan birini tanlang 👇", reply_markup=_kb_for(m))
 
 
-# ------------------------------ Yuborish ------------------------------
+# =============================== Ogohlantirish yuborish ===============================
 async def notify_alerts(bot: Bot, device_id: int, device_name: str, alerts: list[Alert]) -> None:
     if not alerts:
         return
@@ -291,9 +558,10 @@ async def notify_alerts(bot: Bot, device_id: int, device_name: str, alerts: list
     text = f"<b>{device_name}</b>\n" + "\n".join(f"{LEVEL_ICON.get(a.level, '')} {a.message}" for a in alerts)
     if any(a.level >= 2 for a in alerts):
         text += f"\n\n<i>{DISCLAIMER}</i>"
+    markup = STATUS_IKB if any(a.level >= 2 for a in alerts) else None
     for chat in chats:
         try:
-            await bot.send_message(chat, text)
+            await bot.send_message(chat, text, reply_markup=markup)
         except Exception as e:                       # bloklangan chat va h.k.
             log.warning("send_message %s: %s", chat, e)
 
@@ -320,19 +588,14 @@ async def offline_watchdog(bot: Bot, period_s: int = 300) -> None:
         await asyncio.sleep(period_s)
 
 
+# Telegram "Menu" tugmasida ko'rinadigan qisqa ro'yxat (asosiy ish — pastki tugmalar)
 BOT_COMMANDS = [
-    BotCommand(command="holat", description="Oxirgi o'lchov"),
-    BotCommand(command="grafik", description="Grafik (24 soat)"),
-    BotCommand(command="maslahat", description="AI maslahat"),
-    BotCommand(command="ogohlantirishlar", description="Oxirgi ogohlantirishlar"),
-    BotCommand(command="eksport", description="CSV eksport"),
-    BotCommand(command="ulash", description="Qurilmani ulash: /ulash KOD"),
-    BotCommand(command="uzish", description="Qurilmani uzish"),
+    BotCommand(command="start", description="Bosh menyu"),
     BotCommand(command="yordam", description="Yordam"),
 ]
 
 
 def build_dispatcher() -> Dispatcher:
-    dp = Dispatcher()
+    dp = Dispatcher()                               # FSM uchun MemoryStorage (bitta server nusxasi)
     dp.include_router(router)
     return dp

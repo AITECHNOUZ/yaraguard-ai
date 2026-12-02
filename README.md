@@ -78,27 +78,33 @@ Bot **polling** rejimida server ichida ishlaydi — faqat **bitta** nusxa (repli
 ```bash
 cd server
 pip install -r requirements-dev.txt
-pytest -q                                   # 15 ta test
+pytest -q                                   # 18 ta test
 python -m tools.create_device "Sinov"       # token + ulash kodi
 uvicorn app.main:app --port 8000
 python -m tools.simulate_device --token TOKEN --scenario infeksiya   # sun'iy ma'lumot
 ```
 
-## 4. Bot buyruqlari
+## 4. Bot — to'liq tugmalar bilan
 
-| Buyruq | Kim | Nima |
-|---|---|---|
-| `/ulash KOD` | hamma | qurilmani chatga ulash |
-| `/holat` | hamma | oxirgi o'lchov va shaxsiy me'yor |
-| `/grafik [soat]` | hamma | harorat, namlik, bog'lam holati grafigi |
-| `/ogohlantirishlar` | hamma | oxirgi 10 ta |
-| `/eksport [kun]` | hamma | CSV (Excel uchun) — ilmiy tahlil uchun |
-| 🤖 AI maslahat, `/maslahat [izoh]` | hamma | OpenAI orqali tushunarli maslahat (pastga qarang) |
-| `/uzish` | hamma | chatdan uzish |
-| `/qurilma_qosh NOM` | admin | yangi qurilma: token + ulash kodi |
-| `/qurilmalar` | admin | ro'yxat, oxirgi aloqa, RSSI |
+Foydalanuvchi buyruq yozmaydi. `/start` (yoki botdagi **Start** tugmasi) dan keyin pastda doimiy menyu chiqadi:
 
-Botda doimiy tugmalar: **📊 Holat**, **📈 Grafik**, **🤖 AI maslahat** (holat xabari ostida ham bor).
+| Tugma | Nima qiladi |
+|---|---|
+| 📊 Holat | oxirgi o'lchov, shaxsiy me'yor; ostida 🤖 AI maslahat va 📈 Grafik tugmalari |
+| 📈 Grafik | davr tanlanadi: 6 soat / 24 soat / 3 kun / 7 kun |
+| 🤖 AI maslahat | "Maslahat olish" yoki "Holatimni yozib maslahat olish" |
+| 🔔 Ogohlantirishlar | oxirgi 10 ta |
+| 📥 Eksport | 1 / 7 / 30 kunlik CSV (Excel) |
+| 🔗 Qurilma ulash | bot kodni so'raydi -> 6 belgili kod yuboriladi |
+| ⚙️ Sozlamalar | ulangan qurilma, yana ulash, uzish (tasdiq bilan) |
+| ❓ Yordam | qisqa yo'riqnoma |
+| ➕ Qurilma qo'shish, 📋 Qurilmalar | faqat adminlarga ko'rinadi |
+
+**Ulashning eng oson yo'li — QR:** admin ➕ Qurilma qo'shish bosib nom yozadi -> bot token, kod va **QR yorliq**
+yuboradi. QR qurilmaga yopishtiriladi; bemor telefon kamerasi bilan skanerlasa bot ochiladi va qurilma
+**avtomatik ulanadi** (`t.me/<bot>?start=KOD`). Kodni oddiy xabar qilib yuborish ham yetadi.
+
+Eski buyruqlar (`/holat`, `/grafik 12`, `/maslahat ...` va h.k.) ham ishlayveradi.
 
 ## 5. AI maslahat (OpenAI)
 

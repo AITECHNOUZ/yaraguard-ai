@@ -9,9 +9,11 @@ from datetime import timedelta, timezone
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import BotCommand, BufferedInputFile, Message
+from aiogram.types import (BotCommand, BufferedInputFile, CallbackQuery, InlineKeyboardButton,
+                           InlineKeyboardMarkup, KeyboardButton, Message, ReplyKeyboardMarkup)
 from sqlalchemy import and_, delete, select
 
+from .advisor import RateLimiter, ask_openai, build_summary
 from .analysis import skin_baseline, status_text
 from .charts import render_chart
 from .config import get_settings
@@ -22,6 +24,19 @@ log = logging.getLogger("yaraguard.bot")
 router = Router()
 
 LEVEL_ICON = {1: "ℹ️", 2: "⚠️", 3: "🚨"}
+BTN_STATUS, BTN_CHART, BTN_AI = "📊 Holat", "📈 Grafik", "🤖 AI maslahat"
+MAIN_KB = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=BTN_STATUS), KeyboardButton(text=BTN_CHART)],
+                                        [KeyboardButton(text=BTN_AI)]], resize_keyboard=True)
+AI_INLINE = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=BTN_AI, callback_data="ai")]])
+_limiter: RateLimiter | None = None
+
+
+def _ai_limiter() -> RateLimiter:
+    global _limiter
+    if _limiter is None:
+        st = get_settings()
+        _limiter = RateLimiter(st.ai_min_gap_s, st.ai_daily_limit)
+    return _limiter
 DISCLAIMER = "YaraGuard — monitoring vositasi, tashxis qo'ymaydi. Shikoyat bo'lsa shifokorga murojaat qiling."
 
 HELP = (
@@ -31,6 +46,7 @@ HELP = (
     "/grafik [soat] — grafik (standart 24 soat)\n"
     "/ogohlantirishlar — oxirgi ogohlantirishlar\n"
     "/eksport [kun] — o'lchovlar CSV faylda (standart 7 kun)\n"
+    "/maslahat [izoh] — 🤖 AI maslahat (masalan: <code>/maslahat og'riq kuchaydi</code>)\n"
     "/uzish — qurilmani bu chatdan uzish\n\n"
     f"<i>{DISCLAIMER}</i>"
 )
@@ -47,7 +63,7 @@ def _loc(t, tz):
 @router.message(CommandStart())
 @router.message(Command("yordam", "help"))
 async def cmd_start(m: Message) -> None:
-    await m.answer(HELP)
+    await m.answer(HELP, reply_markup=MAIN_KB)
 
 
 @router.message(Command("ulash"))
@@ -66,7 +82,8 @@ async def cmd_link(m: Message, command: CommandObject) -> None:
         if not exists:
             s.add(Subscriber(device_id=dev.id, chat_id=m.chat.id))
             await s.commit()
-    await m.answer(f"✅ <b>{dev.name}</b> ulandi. Ogohlantirishlar shu chatga keladi.\n/holat — oxirgi o'lchov")
+    await m.answer(f"✅ <b>{dev.name}</b> ulandi. Ogohlantirishlar shu chatga keladi.\n/holat — oxirgi o'lchov",
+                   reply_markup=MAIN_KB)
 
 
 @router.message(Command("uzish"))
@@ -78,6 +95,7 @@ async def cmd_unlink(m: Message) -> None:
 
 
 @router.message(Command("holat"))
+@router.message(F.text == BTN_STATUS)
 async def cmd_status(m: Message) -> None:
     st = get_settings()
     async with get_sessionmaker()() as s:
@@ -93,7 +111,12 @@ async def cmd_status(m: Message) -> None:
             seen = ""
             if d.last_seen and (utcnow() - d.last_seen) > timedelta(minutes=st.offline_after_min):
                 seen = f"\n📡 Aloqa yo'q: oxirgi marta {_loc(d.last_seen, st.tz):%d.%m %H:%M}"
-            await m.answer(f"<b>{d.name}</b>\n{txt}{seen}")
+            await m.answer(f"<b>{d.name}</b>\n{txt}{seen}", reply_markup=AI_INLINE if last else None)
+
+
+@router.message(F.text == BTN_CHART)
+async def btn_chart(m: Message) -> None:
+    await cmd_chart(m, CommandObject(prefix="/", command="grafik", args=None))
 
 
 @router.message(Command("grafik"))
@@ -197,9 +220,66 @@ async def cmd_devices(m: Message) -> None:
     await m.answer("\n".join(lines) if lines else "Qurilmalar yo'q. /qurilma_qosh NOM")
 
 
+# ------------------------------ AI maslahat ------------------------------
+async def _ai_advice(chat_id: int, answer, note: str | None) -> None:
+    st = get_settings()
+    if not st.openai_api_key:
+        await answer("🤖 AI maslahat hali sozlanmagan (serverda OPENAI_API_KEY yo'q).")
+        return
+    wait = _ai_limiter().check(chat_id)
+    if wait == -1:
+        await answer("Bugungi AI maslahatlar limiti tugadi. Ertaga qayta urinib ko'ring.")
+        return
+    if wait > 0:
+        await answer(f"Iltimos, {wait} soniyadan keyin qayta so'rang.")
+        return
+    async with get_sessionmaker()() as s:
+        devs = await devices_of_chat(s, chat_id)
+        if not devs:
+            await answer("Avval qurilmani ulang: <code>/ulash KOD</code>")
+            return
+        jobs = []
+        for d in devs:
+            pts = await load_points(s, d.id)
+            al = [a.message for a in await recent_alerts(s, d.id, 5)
+                  if a.created_at >= utcnow() - timedelta(hours=24)]
+            jobs.append((d.name, pts, d.battery_mv, al))
+    await answer("⏳ Ma'lumotlar tahlil qilinmoqda...")
+    for name, pts, bat, al in jobs:
+        if not pts:
+            await answer(f"<b>{name}</b>: oxirgi 26 soatda ma'lumot yo'q, maslahat berib bo'lmaydi.")
+            continue
+        summary = build_summary(pts, st, bat, al, note)
+        try:
+            text = await ask_openai(summary, st)
+        except Exception as e:
+            log.warning("AI maslahat xatosi: %s", e)
+            await answer("AI xizmatiga ulanib bo'lmadi. Birozdan keyin qayta urinib ko'ring.")
+            continue
+        text = text.replace("<", "&lt;").replace(">", "&gt;")
+        await answer(f"🤖 <b>AI maslahat — {name}</b>\n\n{text}\n\n<i>{DISCLAIMER}</i>")
+
+
+@router.message(Command("maslahat"))
+async def cmd_advice(m: Message, command: CommandObject) -> None:
+    await _ai_advice(m.chat.id, m.answer, (command.args or "").strip() or None)
+
+
+@router.message(F.text == BTN_AI)
+async def btn_advice(m: Message) -> None:
+    await _ai_advice(m.chat.id, m.answer, None)
+
+
+@router.callback_query(F.data == "ai")
+async def cb_advice(c: CallbackQuery) -> None:
+    await c.answer()
+    if c.message is not None:
+        await _ai_advice(c.message.chat.id, c.message.answer, None)
+
+
 @router.message(F.text)
 async def fallback(m: Message) -> None:
-    await m.answer("Buyruqni tanlang: /holat, /grafik, /yordam")
+    await m.answer("Tugmalardan birini tanlang yoki /yordam", reply_markup=MAIN_KB)
 
 
 # ------------------------------ Yuborish ------------------------------
@@ -243,6 +323,7 @@ async def offline_watchdog(bot: Bot, period_s: int = 300) -> None:
 BOT_COMMANDS = [
     BotCommand(command="holat", description="Oxirgi o'lchov"),
     BotCommand(command="grafik", description="Grafik (24 soat)"),
+    BotCommand(command="maslahat", description="AI maslahat"),
     BotCommand(command="ogohlantirishlar", description="Oxirgi ogohlantirishlar"),
     BotCommand(command="eksport", description="CSV eksport"),
     BotCommand(command="ulash", description="Qurilmani ulash: /ulash KOD"),

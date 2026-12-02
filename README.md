@@ -78,7 +78,7 @@ Bot **polling** rejimida server ichida ishlaydi — faqat **bitta** nusxa (repli
 ```bash
 cd server
 pip install -r requirements-dev.txt
-pytest -q                                   # 11 ta test
+pytest -q                                   # 15 ta test
 python -m tools.create_device "Sinov"       # token + ulash kodi
 uvicorn app.main:app --port 8000
 python -m tools.simulate_device --token TOKEN --scenario infeksiya   # sun'iy ma'lumot
@@ -93,11 +93,24 @@ python -m tools.simulate_device --token TOKEN --scenario infeksiya   # sun'iy ma
 | `/grafik [soat]` | hamma | harorat, namlik, bog'lam holati grafigi |
 | `/ogohlantirishlar` | hamma | oxirgi 10 ta |
 | `/eksport [kun]` | hamma | CSV (Excel uchun) — ilmiy tahlil uchun |
+| 🤖 AI maslahat, `/maslahat [izoh]` | hamma | OpenAI orqali tushunarli maslahat (pastga qarang) |
 | `/uzish` | hamma | chatdan uzish |
 | `/qurilma_qosh NOM` | admin | yangi qurilma: token + ulash kodi |
 | `/qurilmalar` | admin | ro'yxat, oxirgi aloqa, RSSI |
 
-## 5. Tahlil (1-bosqich)
+Botda doimiy tugmalar: **📊 Holat**, **📈 Grafik**, **🤖 AI maslahat** (holat xabari ostida ham bor).
+
+## 5. AI maslahat (OpenAI)
+
+Tugma bosilganda server oxirgi 26 soat ma'lumotidan **raqamli xulosa** tuzadi (hozirgi harorat, shaxsiy me'yor va farq,
+6 soatlik oraliq, namlik, bog'lam ho'lligi, batareya, oxirgi ogohlantirishlar, ixtiyoriy bemor izohi) va OpenAI ga yuboradi.
+- **Yuborilmaydi:** ism, qurilma nomi, Telegram ID.
+- Tizim ko'rsatmasi: tashxis qo'ymaslik, dori/doza aytmaslik, xavfli belgilarda shifokorga yo'naltirish, 4–7 qator.
+- Cheklov: bir chat uchun 2 daqiqada 1 ta, sutkada 20 ta (`AI_MIN_GAP_S`, `AI_DAILY_LIMIT`).
+- Railway Variables: `OPENAI_API_KEY` (majburiy), `OPENAI_MODEL` (standart `gpt-4o-mini`; hisobingizda mavjud istalgan chat modeli).
+- AI javobi ham tibbiy maslahat emas; javob ostida eslatma chiqadi.
+
+## 6. Tahlil (1-bosqich)
 
 | Tur | Qoida | Daraja |
 |---|---|---|

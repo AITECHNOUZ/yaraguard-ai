@@ -17,6 +17,13 @@ class Settings(BaseSettings):
 
     timezone: str = "Asia/Tashkent"
 
+    # AI maslahat (OpenAI). Kalit bo'lmasa tugma "sozlanmagan" deydi.
+    openai_api_key: str = ""
+    openai_model: str = "gpt-4o-mini"           # OpenAI hisobingizda mavjud istalgan chat modeli
+    openai_base_url: str = "https://api.openai.com/v1"
+    ai_min_gap_s: int = 120                     # bir chat uchun so'rovlar orasidagi minimal vaqt
+    ai_daily_limit: int = 20                    # bir chat uchun sutkalik limit
+
     # Qurilma intervallari (soniya)
     default_interval_s: int = 300       # odatiy o'lchov oralig'i
     alert_interval_s: int = 120         # faol ogohlantirish bo'lsa (tezroq kuzatish)

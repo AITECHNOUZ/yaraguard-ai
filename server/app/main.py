@@ -1,0 +1,95 @@
+"""YaraGuard AI server: qurilmalardan ma'lumot qabul qiladi, tahlil qiladi, Telegram bot orqali xabar beradi.
+
+Ishga tushirish:  uvicorn app.main:app --host 0.0.0.0 --port 8000
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .config import get_settings
+from .db import dispose_db, get_sessionmaker, init_db
+from .service import BatchIn, device_by_token, ingest
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("yaraguard")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await init_db()
+    st = get_settings()
+    app.state.bot = None
+    tasks: list[asyncio.Task] = []
+    if st.bot_token:
+        from aiogram import Bot
+        from aiogram.client.default import DefaultBotProperties
+        from aiogram.enums import ParseMode
+
+        from .bot import BOT_COMMANDS, build_dispatcher, offline_watchdog
+
+        bot = Bot(st.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+        dp = build_dispatcher()
+        app.state.bot = bot
+        with contextlib.suppress(Exception):
+            await bot.set_my_commands(BOT_COMMANDS)
+        await bot.delete_webhook(drop_pending_updates=False)
+        tasks.append(asyncio.create_task(dp.start_polling(bot, handle_signals=False)))
+        tasks.append(asyncio.create_task(offline_watchdog(bot)))
+        log.info("Telegram bot ishga tushdi")
+    else:
+        log.warning("BOT_TOKEN berilmagan: faqat API ishlaydi")
+    try:
+        yield
+    finally:
+        for t in tasks:
+            t.cancel()
+        for t in tasks:
+            with contextlib.suppress(BaseException):
+                await t
+        if app.state.bot is not None:
+            await app.state.bot.session.close()
+        await dispose_db()
+
+
+app = FastAPI(title="YaraGuard AI", version="1.0.0", lifespan=lifespan)
+
+
+async def get_session():
+    async with get_sessionmaker()() as s:
+        yield s
+
+
+@app.get("/")
+async def root():
+    return {"service": "YaraGuard AI", "status": "ok"}
+
+
+@app.get("/health")
+async def health():
+    return {"ok": True}
+
+
+@app.post("/api/measure")
+async def measure(batch: BatchIn, background: BackgroundTasks,
+                  authorization: str = Header(default=""),
+                  session: AsyncSession = Depends(get_session)):
+    token = authorization.removeprefix("Bearer ").strip()
+    dev = await device_by_token(session, token)
+    if dev is None:
+        raise HTTPException(status_code=401, detail="Noto'g'ri qurilma tokeni")
+    st = get_settings()
+    accepted, alerts, interval = await ingest(session, dev, batch, st)
+    bot = app.state.bot
+    if alerts and bot is not None:
+        from .bot import notify_alerts
+        background.add_task(notify_alerts, bot, dev.id, dev.name, alerts)
+    log.info("qurilma %s: %d/%d qabul, %d ogohlantirish, interval %d s",
+             dev.id, accepted, len(batch.readings), len(alerts), interval)
+    return {"ok": True, "accepted": accepted, "interval_s": interval,
+            "alerts": [{"kind": a.kind, "level": a.level, "message": a.message} for a in alerts]}

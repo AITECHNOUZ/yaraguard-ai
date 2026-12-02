@@ -1,7 +1,8 @@
 # YaraGuard AI — dasturiy qism (v1.0)
 
 Yara bog'lami ostini kuzatuvchi prototip: **ESP32-C3 firmware → server (FastAPI) → Telegram bot**.
-XXXXXXXXXX
+
+XXXXXXXXXXXXXXXX
 
 Monitoring vositasi, tashxis qo'ymaydi.
 

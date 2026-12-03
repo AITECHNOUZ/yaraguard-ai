@@ -318,7 +318,11 @@ async def do_app_code(chat_id: int, answer: Answer) -> None:
     async with get_sessionmaker()() as s:
         code = await create_login_code(s, chat_id)
     st = get_settings()
-    dl = f"\n\n⬇️ Ilovani yuklab olish: {st.app_download_url}" if st.app_download_url else ""
+    dl = ""
+    if st.app_web_url:
+        dl += f"\n\n🌐 Telefonda oching: {st.app_web_url}\n(Chrome menyusi → «Bosh ekranga qo'shish» — ilova kabi ishlaydi)"
+    if st.app_download_url:
+        dl += f"\n⬇️ APK: {st.app_download_url}"
     await answer(f"📱 <b>YaraGuard ilovasi</b>\n\nIlovada shu kodni kiriting:\n<code>{code[:4]}-{code[4:]}</code>\n\n"
                  f"Kod {LOGIN_CODE_TTL_MIN} daqiqa amal qiladi va bir marta ishlatiladi. "
                  f"Ilova shu chatga ulangan qurilmalarni ko'rsatadi.{dl}", reply_markup=APP_IKB)

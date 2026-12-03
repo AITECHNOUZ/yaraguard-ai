@@ -7,10 +7,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from pathlib import Path
 from contextlib import asynccontextmanager
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .appapi import router as app_router
@@ -64,6 +66,11 @@ app = FastAPI(title="YaraGuard AI", version="1.1.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST"],
                    allow_headers=["Authorization", "Content-Type"])
 app.include_router(app_router)
+
+# Veb-ilova (PWA): https://<server>/app/ — telefonda "Bosh ekranga qo'shish" yoki PWABuilder orqali APK.
+WEBAPP_DIR = Path(__file__).resolve().parent.parent / "webapp"
+if WEBAPP_DIR.is_dir():
+    app.mount("/app", StaticFiles(directory=WEBAPP_DIR, html=True), name="webapp")
 
 
 async def get_session():

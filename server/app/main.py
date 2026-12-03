@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 from pathlib import Path
 from contextlib import asynccontextmanager
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -66,6 +68,17 @@ app = FastAPI(title="YaraGuard AI", version="1.1.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST"],
                    allow_headers=["Authorization", "Content-Type"])
 app.include_router(app_router)
+
+# Android TWA (PWABuilder APK) uchun Digital Asset Links: ilova tepasidagi manzil satrini yashiradi.
+ASSETLINKS = Path(__file__).resolve().parent.parent / "assetlinks.json"
+
+
+@app.get("/.well-known/assetlinks.json", include_in_schema=False)
+async def assetlinks():
+    if not ASSETLINKS.is_file():
+        raise HTTPException(404)
+    return JSONResponse(json.loads(ASSETLINKS.read_text(encoding="utf-8")))
+
 
 # Veb-ilova (PWA): https://<server>/app/ — telefonda "Bosh ekranga qo'shish" yoki PWABuilder orqali APK.
 WEBAPP_DIR = Path(__file__).resolve().parent.parent / "webapp"

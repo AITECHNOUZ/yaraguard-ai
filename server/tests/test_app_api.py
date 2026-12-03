@@ -77,3 +77,9 @@ def test_webapp_served():
         assert m["start_url"] == "/app/" and any(i["purpose"] == "maskable" for i in m["icons"])
         assert c.get("/app/sw.js").status_code == 200
         assert c.get("/app/icon-512.png").headers["content-type"] == "image/png"
+
+
+def test_assetlinks():
+    with TestClient(app) as c:
+        js = c.get("/.well-known/assetlinks.json").json()
+        assert js[0]["target"]["package_name"] == "uz.yaraguard.app"

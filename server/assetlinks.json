@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "uz.yaraguard.app",
+    "sha256_cert_fingerprints": ["E9:7E:5E:1B:2A:55:99:97:3B:01:27:BB:D9:AB:13:B3:4A:47:A9:90:91:AA:69:7E:6E:AB:EF:21:76:40:51:C2"]
+  }
+}]

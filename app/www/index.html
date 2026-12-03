@@ -217,7 +217,6 @@ input.txt{width:100%;padding:10px 12px;border:1.5px solid var(--line);border-rad
       <li><span class="n">3</span><span>Ilova botga ulangan qurilmalarni ko'rsatadi</span></li>
     </ol>
   </div>
-  <div class="srv">Server: <span id="srvname"></span> · <button id="srvedit">o'zgartirish</button></div>
 </section>
 
 <!-- ================= Asosiy ================= -->
@@ -325,11 +324,8 @@ input.txt{width:100%;padding:10px 12px;border:1.5px solid var(--line);border-rad
 <div class="sheet-bg hidden" id="sheet">
   <div class="sheet">
     <h3>Sozlamalar</h3>
-    <div class="row"><svg class="i" style="color:var(--teal)"><use href="#i-wifi"/></svg><div class="grow">Server<small id="srvcur"></small>
-      <input class="txt" id="srvinp" inputmode="url" spellcheck="false"></div></div>
     <div class="row"><svg class="i" style="color:var(--teal)"><use href="#i-ref"/></svg><div class="grow">Avto-yangilash<small>Har 60 soniyada, ilova ochiq paytda</small></div></div>
     <div class="row"><svg class="i" style="color:var(--teal)"><use href="#i-info"/></svg><div class="grow">YaraGuard AI v1.0<small>Monitoring vositasi, tashxis qo'ymaydi</small></div></div>
-    <button class="btn teal" id="srvsave">Saqlash</button>
     <button class="btn red" id="logout"><svg class="i"><use href="#i-out"/></svg>Chiqish</button>
   </div>
 </div>
@@ -345,7 +341,8 @@ const LS = {
   get: (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
   set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} },
 };
-const state = { server: LS.get("yg_server", DEFAULT_SERVER), token: LS.get("yg_token", null),
+const SERVER = DEFAULT_SERVER;
+const state = { server: SERVER, token: LS.get("yg_token", null),
   devices: [], dev: +LS.get("yg_dev", 0) || 0, tab: "home", metric: "skin", hours: 24, hist: {}, alerts: [], timer: null };
 
 const EL = ["Quruq", "Nam", "Ho'l", "Juda ho'l"];
@@ -372,8 +369,7 @@ async function api(path, opt = {}) {
 }
 
 /* ------------------ Kirish ------------------ */
-function showLogin() { $("#app").classList.add("hidden"); $("#login").classList.remove("hidden");
-  $("#srvname").textContent = state.server.replace(/^https?:\/\//, "").split(".")[0]; }
+function showLogin() { $("#app").classList.add("hidden"); $("#login").classList.remove("hidden"); }
 $("#code").addEventListener("input", (e) => {
   let v = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
   e.target.value = v.length > 4 ? v.slice(0, 4) + "-" + v.slice(4) : v; $("#lerr").textContent = "";
@@ -388,7 +384,6 @@ $("#lbtn").addEventListener("click", async () => {
   } catch (e) { $("#lerr").textContent = e.message === "Failed to fetch" ? "Serverga ulanib bo'lmadi. Internetni tekshiring." : e.message; }
   finally { b.disabled = false; b.lastChild.textContent = "Kirish"; }
 });
-$("#srvedit").addEventListener("click", () => { openSheet(); });
 
 /* ------------------ Asosiy ------------------ */
 function start() {
@@ -584,15 +579,10 @@ window.addEventListener("resize", () => { if (state.tab === "chart") renderChart
 document.addEventListener("visibilitychange", () => { if (!document.hidden && state.token) refresh(true); });
 
 /* ------------------ Sozlamalar ------------------ */
-function openSheet() { $("#srvinp").value = state.server; $("#srvcur").textContent = state.server;
-  $("#logout").classList.toggle("hidden", !state.token); $("#sheet").classList.remove("hidden"); }
+function openSheet() { $("#logout").classList.toggle("hidden", !state.token); $("#sheet").classList.remove("hidden"); }
 $("#sbtn").addEventListener("click", openSheet);
 $("#sheet").addEventListener("click", (e) => { if (e.target.id === "sheet") $("#sheet").classList.add("hidden"); });
-$("#srvsave").addEventListener("click", () => {
-  let v = $("#srvinp").value.trim().replace(/\/+$/, "") || DEFAULT_SERVER; if (!/^https?:\/\//.test(v)) v = "https://" + v;
-  state.server = v; LS.set("yg_server", v === DEFAULT_SERVER ? null : v); $("#sheet").classList.add("hidden");
-  toast("Server saqlandi"); if (state.token) refresh(); else showLogin();
-});
+LS.set("yg_server", null);   // eski versiyadagi qo'lda kiritilgan manzilni tozalash
 $("#logout").addEventListener("click", async () => { try { await api("/api/app/logout", { method: "POST", noLogout: true }); } catch {} doLogout(); });
 function doLogout(expired) { state.token = null; LS.set("yg_token", null); clearInterval(state.timer); state.hist = {};
   $("#sheet").classList.add("hidden"); showLogin(); if (expired) toast("Sessiya tugadi. Botdan yangi kod oling."); }

@@ -26,6 +26,22 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("yaraguard")
 
 
+async def _token_guard(bot, dp) -> None:
+    """Token bekor qilinsa (Unauthorized), Telegram'ga har 5 s da so'rov yuborishni to'xtatadi."""
+    from aiogram.exceptions import TelegramUnauthorizedError
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await bot.get_me()
+        except TelegramUnauthorizedError:
+            log.error("BOT_TOKEN bekor qilingan (Unauthorized): bot to'xtatildi. Yangi token qo'yib qayta deploy qiling.")
+            with contextlib.suppress(Exception):
+                await dp.stop_polling()
+            return
+        except Exception:
+            pass
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
@@ -40,14 +56,22 @@ async def lifespan(app: FastAPI):
         from .bot import BOT_COMMANDS, build_dispatcher, offline_watchdog
 
         bot = Bot(st.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-        dp = build_dispatcher()
-        app.state.bot = bot
-        with contextlib.suppress(Exception):
-            await bot.set_my_commands(BOT_COMMANDS)
-        await bot.delete_webhook(drop_pending_updates=False)
-        tasks.append(asyncio.create_task(dp.start_polling(bot, handle_signals=False)))
-        tasks.append(asyncio.create_task(offline_watchdog(bot)))
-        log.info("Telegram bot ishga tushdi")
+        try:
+            me = await bot.get_me()
+        except Exception as e:  # token bekor qilingan/xato: server baribir ishlashi kerak (ESP32 o'lchovlari)
+            log.error("Telegram bot ishga tushmadi (%s). Faqat API ishlaydi — BOT_TOKEN ni tekshiring.", e)
+            await bot.session.close()
+        else:
+            dp = build_dispatcher()
+            app.state.bot = bot
+            with contextlib.suppress(Exception):
+                await bot.set_my_commands(BOT_COMMANDS)
+            with contextlib.suppress(Exception):
+                await bot.delete_webhook(drop_pending_updates=False)
+            tasks.append(asyncio.create_task(dp.start_polling(bot, handle_signals=False)))
+            tasks.append(asyncio.create_task(offline_watchdog(bot)))
+            tasks.append(asyncio.create_task(_token_guard(bot, dp)))
+            log.info("Telegram bot ishga tushdi: @%s", me.username)
     else:
         log.warning("BOT_TOKEN berilmagan: faqat API ishlaydi")
     try:

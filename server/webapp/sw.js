@@ -1,5 +1,5 @@
 // YaraGuard AI — oddiy service worker: ilova qobig'ini keshlaydi, API hech qachon keshlanmaydi.
-const CACHE = "yaraguard-v2";
+const CACHE = "yaraguard-v3";
 const SHELL = ["./", "index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", (e) => {

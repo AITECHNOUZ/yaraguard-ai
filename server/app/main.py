@@ -10,8 +10,10 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .appapi import router as app_router
 from .config import get_settings
 from .db import dispose_db, get_sessionmaker, init_db
 from .service import BatchIn, device_by_token, ingest
@@ -57,7 +59,11 @@ async def lifespan(app: FastAPI):
         await dispose_db()
 
 
-app = FastAPI(title="YaraGuard AI", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="YaraGuard AI", version="1.1.0", lifespan=lifespan)
+# Mobil ilova (Capacitor WebView, origin https://localhost) Bearer token bilan murojaat qiladi — cookie yo'q.
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST"],
+                   allow_headers=["Authorization", "Content-Type"])
+app.include_router(app_router)
 
 
 async def get_session():

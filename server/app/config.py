@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     database_url: str = "sqlite+aiosqlite:///./yaraguard.db"
 
     timezone: str = "Asia/Tashkent"
+    app_download_url: str = "https://github.com/kstucoder/yaraguard-ai/releases/download/latest/YaraGuard-AI.apk"  # APK (botdagi "📱 Ilova" xabarida ko'rsatiladi)
 
     # AI maslahat (OpenAI). Kalit bo'lmasa tugma "sozlanmagan" deydi.
     openai_api_key: str = ""

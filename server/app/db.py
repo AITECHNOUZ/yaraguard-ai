@@ -89,6 +89,25 @@ class Alert(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
+class AppToken(Base):
+    """Mobil ilova sessiyasi: Telegram chatiga bog'langan uzoq muddatli token (faqat hash saqlanadi)."""
+    __tablename__ = "app_tokens"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_used: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class AppLoginCode(Base):
+    """Botdagi "📱 Ilova" tugmasi beradigan bir martalik kirish kodi (10 daqiqa amal qiladi)."""
+    __tablename__ = "app_login_codes"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    code: Mapped[str] = mapped_column(String(12), unique=True, index=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+
+
 _engine = None
 _sessionmaker: async_sessionmaker[AsyncSession] | None = None
 

@@ -125,3 +125,14 @@ async def ask_openai(summary: str, s: Settings, client: httpx.AsyncClient | None
     finally:
         if own:
             await client.aclose()
+
+
+_limiter: RateLimiter | None = None
+
+
+def get_ai_limiter(s: Settings) -> RateLimiter:
+    """Bot va ilova uchun umumiy cheklagich (kalit — Telegram chat ID)."""
+    global _limiter
+    if _limiter is None:
+        _limiter = RateLimiter(s.ai_min_gap_s, s.ai_daily_limit)
+    return _limiter

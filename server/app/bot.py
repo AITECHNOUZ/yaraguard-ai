@@ -24,7 +24,7 @@ from aiogram.types import (BotCommand, BufferedInputFile, CallbackQuery, InlineK
                            InlineKeyboardMarkup, KeyboardButton, Message, ReplyKeyboardMarkup)
 from sqlalchemy import and_, delete, select
 
-from .advisor import RateLimiter, ask_openai, build_summary
+from .advisor import RateLimiter, ask_openai, build_summary, get_ai_limiter
 from .analysis import skin_baseline, status_text
 from .charts import render_chart
 from .config import get_settings
@@ -44,6 +44,7 @@ B_STATUS, B_CHART, B_AI = "📊 Holat", "📈 Grafik", "🤖 AI maslahat"
 B_ALERTS, B_EXPORT = "🔔 Ogohlantirishlar", "📥 Eksport"
 B_LINK, B_SETTINGS, B_HELP = "🔗 Qurilma ulash", "⚙️ Sozlamalar", "❓ Yordam"
 B_ADD, B_DEVICES = "➕ Qurilma qo'shish", "📋 Qurilmalar"
+B_APP = "📱 Ilova"
 B_CANCEL = "✖️ Bekor qilish"
 
 
@@ -51,7 +52,8 @@ def main_kb(is_admin: bool = False) -> ReplyKeyboardMarkup:
     rows = [[KeyboardButton(text=B_STATUS), KeyboardButton(text=B_CHART)],
             [KeyboardButton(text=B_AI), KeyboardButton(text=B_ALERTS)],
             [KeyboardButton(text=B_EXPORT), KeyboardButton(text=B_LINK)],
-            [KeyboardButton(text=B_SETTINGS), KeyboardButton(text=B_HELP)]]
+            [KeyboardButton(text=B_APP), KeyboardButton(text=B_SETTINGS)],
+            [KeyboardButton(text=B_HELP)]]
     if is_admin:
         rows.append([KeyboardButton(text=B_ADD), KeyboardButton(text=B_DEVICES)])
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True)
@@ -69,6 +71,7 @@ EXPORT_IKB = ikb([("1 kun", "e:1"), ("7 kun", "e:7"), ("30 kun", "e:30")])
 AI_IKB = ikb([("🤖 Maslahat olish", "ai:go")], [("✍️ Holatimni yozib maslahat olish", "ai:note")])
 STATUS_IKB = ikb([("🤖 AI maslahat", "ai:go"), ("📈 Grafik", "g:24")])
 SETTINGS_IKB = ikb([("🔗 Yana qurilma ulash", "link")], [("❌ Qurilmani uzish", "unlink:ask")])
+APP_IKB = ikb([("🔄 Yangi kod", "app:code")], [("🔒 Barcha ilovalardan chiqish", "app:logout")])
 UNLINK_CONFIRM = ikb([("Ha, uzilsin", "unlink:yes"), ("Yo'q", "unlink:no")])
 
 
@@ -86,20 +89,14 @@ HELP = (
     f"{B_ALERTS} — tizim ogohlantirishlari\n"
     f"{B_EXPORT} — o'lchovlar Excel (CSV) faylda\n"
     f"{B_LINK} — qurilmadagi 6 belgili kodni kiritish\n"
+    f"{B_APP} — telefon ilovasiga kirish kodi\n"
     f"{B_SETTINGS} — qurilmani uzish\n\n"
     "Muhim o'zgarish bo'lsa, bot o'zi xabar yuboradi.\n\n"
     f"<i>{DISCLAIMER}</i>"
 )
 
-_limiter: RateLimiter | None = None
-
-
 def _ai_limiter() -> RateLimiter:
-    global _limiter
-    if _limiter is None:
-        st = get_settings()
-        _limiter = RateLimiter(st.ai_min_gap_s, st.ai_daily_limit)
-    return _limiter
+    return get_ai_limiter(get_settings())
 
 
 def _is_admin_id(uid: int | None) -> bool:
@@ -316,6 +313,17 @@ async def do_devices(answer: Answer) -> None:
     await answer("\n".join(lines) if lines else f"Qurilmalar yo'q. {B_ADD} tugmasini bosing.")
 
 
+async def do_app_code(chat_id: int, answer: Answer) -> None:
+    from .appapi import LOGIN_CODE_TTL_MIN, create_login_code
+    async with get_sessionmaker()() as s:
+        code = await create_login_code(s, chat_id)
+    st = get_settings()
+    dl = f"\n\n⬇️ Ilovani yuklab olish: {st.app_download_url}" if st.app_download_url else ""
+    await answer(f"📱 <b>YaraGuard ilovasi</b>\n\nIlovada shu kodni kiriting:\n<code>{code[:4]}-{code[4:]}</code>\n\n"
+                 f"Kod {LOGIN_CODE_TTL_MIN} daqiqa amal qiladi va bir marta ishlatiladi. "
+                 f"Ilova shu chatga ulangan qurilmalarni ko'rsatadi.{dl}", reply_markup=APP_IKB)
+
+
 # =============================== /start va bekor qilish ===============================
 @router.message(CommandStart())
 async def on_start(m: Message, command: CommandObject, state: FSMContext) -> None:
@@ -463,6 +471,27 @@ async def cmd_ai(m: Message, command: CommandObject) -> None:
 
 
 # =============================== Sozlamalar ===============================
+@router.message(F.text == B_APP)
+@router.message(Command("ilova"))
+async def on_app(m: Message) -> None:
+    await do_app_code(m.chat.id, m.answer)
+
+
+@router.callback_query(F.data == "app:code")
+async def on_app_code_cb(c: CallbackQuery) -> None:
+    await c.answer()
+    await do_app_code(c.message.chat.id, c.message.answer)
+
+
+@router.callback_query(F.data == "app:logout")
+async def on_app_logout_cb(c: CallbackQuery) -> None:
+    from .appapi import revoke_app_tokens
+    async with get_sessionmaker()() as s:
+        n = await revoke_app_tokens(s, c.message.chat.id)
+    await c.answer()
+    await c.message.answer(f"🔒 {n} ta ilova sessiyasi yopildi." if n else "Faol ilova sessiyasi yo'q.")
+
+
 @router.message(F.text == B_SETTINGS)
 async def on_settings(m: Message) -> None:
     async with get_sessionmaker()() as s:

@@ -141,3 +141,17 @@ Keyingi bosqich (ma'lumot yig'ilgach): Isolation Forest / LSTM autoenkoder → n
   lekin haqiqiy platada hali sinalmagan.
 - `TLS_INSECURE true` — prototip uchun; yakuniy versiyada sertifikat tekshiruvi yoqiladi.
 - Ochiq yarada ishlatish uchun sterilizatsiya, tibbiy materiallar va etika qo'mitasi ruxsati kerak.
+
+---
+
+## Android ilova (`app/`)
+
+Capacitor ilovasi: holat, grafik (teri / namlik / bog'lam), ogohlantirishlar, AI maslahat.
+
+- **APK:** GitHub o'zi yig'adi (`.github/workflows/android.yml`) — `app/` o'zgarsa yoki Actions → *Android APK* → *Run workflow*.
+  Doimiy havola: `https://github.com/kstucoder/yaraguard-ai/releases/download/latest/YaraGuard-AI.apk`
+- **Kirish:** botda **📱 Ilova** → 8 belgili kod (10 daqiqa, bir martalik) → ilovaga kiritiladi.
+  Ilova shu Telegram chatga ulangan qurilmalarni ko'radi. Botdagi «🔒 Barcha ilovalardan chiqish» sessiyalarni yopadi.
+- **Server API:** `POST /api/app/login`, `GET /api/app/devices`, `GET /api/app/devices/{id}/history?hours=`,
+  `GET /api/app/devices/{id}/alerts`, `POST /api/app/devices/{id}/advice`, `POST /api/app/logout`.
+- Brauzerda sinash: `app/www/index.html` ni oching (Sozlamalar → server manzili).

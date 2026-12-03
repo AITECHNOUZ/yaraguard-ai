@@ -4,7 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <meta name="theme-color" content="#0B4F4E">
-<title>YaraGuard</title>
+<title>YaraGuard AI</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
 <style>
 :root{
   --ink:#0F2A2A; --ink2:#4C6464; --ink3:#8AA0A0;
@@ -333,7 +337,8 @@ input.txt{width:100%;padding:10px 12px;border:1.5px solid var(--line);border-rad
 
 <script>
 "use strict";
-const DEFAULT_SERVER = "https://yaraguard-ai-production.up.railway.app";
+// Serverning o'zidan ochilsa (/app) — shu manzil; APK (Capacitor) yoki boshqa joyda — Railway.
+const DEFAULT_SERVER = /\.up\.railway\.app$/.test(location.hostname) ? location.origin : "https://yaraguard-ai-production.up.railway.app";
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 const LS = {
@@ -599,6 +604,11 @@ try { P.App && P.App.addListener("backButton", () => {
   if (!$("#sheet").classList.contains("hidden")) $("#sheet").classList.add("hidden");
   else if (!$("#app").classList.contains("hidden") && state.tab !== "home") go("home");
   else P.App.exitApp(); }); } catch {}
+
+/* ------------------ PWA (brauzerdan o'rnatish) ------------------ */
+if ("serviceWorker" in navigator && !window.Capacitor && location.protocol === "https:") {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}
 
 /* ------------------ Ishga tushirish ------------------ */
 if (state.token) start(); else showLogin();

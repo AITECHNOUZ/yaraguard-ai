@@ -1,0 +1,20 @@
+{
+  "name": "yaraguard-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "YaraGuard AI — Android ilova (Capacitor)",
+  "scripts": {
+    "icons": "node scripts/make-icons.mjs && capacitor-assets generate --android --iconBackgroundColor '#0B4F4E' --iconBackgroundColorDark '#0B4F4E' --splashBackgroundColor '#0B4F4E' --splashBackgroundColorDark '#0B4F4E'"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/app": "^6.0.2",
+    "@capacitor/core": "^6.2.0",
+    "@capacitor/status-bar": "^6.0.2"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "^3.0.5",
+    "@capacitor/cli": "^6.2.0",
+    "sharp": "^0.33.5"
+  }
+}

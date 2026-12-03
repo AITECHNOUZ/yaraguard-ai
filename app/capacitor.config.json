@@ -1,0 +1,12 @@
+{
+  "appId": "uz.yaraguard.app",
+  "appName": "YaraGuard AI",
+  "webDir": "www",
+  "backgroundColor": "#0B4F4E",
+  "android": {
+    "allowMixedContent": false
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

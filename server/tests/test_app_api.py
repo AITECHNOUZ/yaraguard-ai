@@ -67,3 +67,13 @@ def test_app_other_chat_cannot_see_device():
         h = {"Authorization": "Bearer " + c.post("/api/app/login", json={"code": code}).json()["token"]}
         assert c.get("/api/app/devices", headers=h).json()["devices"] == []
         assert c.get(f"/api/app/devices/{dev.id}/history", headers=h).status_code == 404
+
+
+def test_webapp_served():
+    with TestClient(app) as c:
+        r = c.get("/app/")
+        assert r.status_code == 200 and "YaraGuard" in r.text and "manifest.webmanifest" in r.text
+        m = c.get("/app/manifest.webmanifest").json()
+        assert m["start_url"] == "/app/" and any(i["purpose"] == "maskable" for i in m["icons"])
+        assert c.get("/app/sw.js").status_code == 200
+        assert c.get("/app/icon-512.png").headers["content-type"] == "image/png"
